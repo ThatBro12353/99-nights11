@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>99 Nights in the Forest - First Person Camera</title>
+<style>
+body { margin:0; overflow:hidden; font-family:Arial; background:#000; }
+canvas { display:block; }
+#hud { position:absolute; top:10px; left:10px; color:white; z-index:1;
+       background:rgba(0,0,0,0.4); padding:5px 10px; border-radius:5px; }
+#inventory { position:absolute; bottom:20px; left:50%; transform:translateX(-50%);
+             display:flex; gap:5px; background:rgba(0,0,0,0.5); padding:10px; border-radius:5px;
+             color:white; z-index:1; }
+.slot { width:60px; height:60px; border:2px solid white; display:flex; align-items:center; justify-content:center;
+       font-size:12px; text-align:center; }
+.selected { border-color:yellow; }
+#craftMenu { position:absolute; right:10px; top:50px; background:rgba(0,0,0,0.6);
+             padding:10px; color:white; display:none; border-radius:5px; z-index:1; }
+.slotButton { display:block; margin:5px 0; padding:5px; border:1px solid white; cursor:pointer; }
+#toolUI { position:absolute; left:20px; bottom:100px; width:150px; height:150px; z-index:1; }
+</style>
+</head>
+<body>
+<div id="hud">HP: <span id="hp">100</span> | Night: <span id="night">1</span></div>
+<div id="inventory"></div>
+<div id="craftMenu"></div>
+<img id="toolUI" src="" alt="Equipped Tool" />
+<script src="https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.min.js"></script>
+
+<script>
+// ==================== Scene Setup ====================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 500);
+camera.position.set(0,1.8,10);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// Lighting
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(50,100,50); scene.add(sun);
+const ambient = new THREE.AmbientLight(0x404040, 1); scene.add(ambient);
+
+// Terrain
+const terrain = new THREE.Mesh(
+  new THREE.PlaneGeometry(200,200),
+  new THREE.MeshLambertMaterial({color:0x228B22})
+);
+terrain.rotation.x = -Math.PI/2; terrain.position.y=0; scene.add(terrain);
+
+// ==================== Player Setup ====================
+const player = {
+  hp:100,
+  inventory:["Old Sack","Axe"],
+  current:0,
+  speed:0.2,
+  position: new THREE.Vector3(0,1.8,10),
+};
+const inventoryDiv = document.getElementById('inventory');
+const toolUI = document.getElementById('toolUI');
+function updateInventory(){
+  inventoryDiv.innerHTML='';
+  player.inventory.forEach((item,i)=>{
+    const slot = document.createElement('div');
+    slot.classList.add('slot');
+    if(i===player.current) slot.classList.add('selected');
+    slot.innerText=item;
+    inventoryDiv.appendChild(slot);
+  });
+  toolUI.src = player.inventory[player.current]==='Axe' ? 'axe.png' : 'sack.png';
+}
+updateInventory();
+
+// Equip items with numbers
+document.addEventListener('keydown',e=>{
+  if(e.key==='1') player.current=0;
+  if(e.key==='2') player.current=1;
+  updateInventory();
+});
+
+// ==================== Mouse Camera ====================
+let isMouseLocked=false;
+let pitch=0, yaw=0;
+document.addEventListener('click',()=>{
+  if(!isMouseLocked){
+    renderer.domElement.requestPointerLock();
+    isMouseLocked=true;
+  }
+});
+document.addEventListener('mousemove', e=>{
+  if(isMouseLocked){
+    yaw -= e.movementX*0.002;
+    pitch -= e.movementY*0.002;
+    pitch=Math.max(Math.min(pitch, Math.PI/2), -Math.PI/2);
+  }
+});
+
+// ==================== Movement ====================
+let move={forward:false,backward:false,left:false,right:false};
+document.addEventListener('keydown',e=>{
+  if(e.code==='KeyW') move.forward=true;
+  if(e.code==='KeyS') move.backward=true;
+  if(e.code==='KeyA') move.left=true;
+  if(e.code==='KeyD') move.right=true;
+});
+document.addEventListener('keyup',e=>{
+  if(e.code==='KeyW') move.forward=false;
+  if(e.code==='KeyS') move.backward=false;
+  if(e.code==='KeyA') move.left=false;
+  if(e.code==='KeyD') move.right=false;
+});
+
+// ==================== Utility ====================
+function getForwardVector(){
+  const vector = new THREE.Vector3(0,0,-1);
+  vector.applyAxisAngle(new THREE.Vector3(0,1,0), yaw);
+  return vector;
+}
+function getRightVector(){
+  const vector = new THREE.Vector3(1,0,0);
+  vector.applyAxisAngle(new THREE.Vector3(0,1,0), yaw);
+  return vector;
+}
+
+// ==================== Crafting System ====================
+const craftMenu = document.getElementById('craftMenu');
+const recipes = {
+  "Campfire Fuel": ["Wood","Wood"],
+  "Arrow": ["Wood","Feather"],
+  "Hunting Knife": ["Wood","Scrap"]
+};
+document.addEventListener('keydown',e=>{
+  if(e.code==='KeyE') openCraftMenu();
+  if(e.code==='KeyQ') closeCraftMenu();
+});
+function openCraftMenu(){
+  craftMenu.style.display='block'; craftMenu.innerHTML="<b>Crafting Menu</b>";
+  Object.keys(recipes).forEach(item=>{
+    const btn=document.createElement('div'); btn.classList.add('slotButton');
+    btn.innerText=item; btn.onclick=()=>craftItem(item);
+    craftMenu.appendChild(btn);
+  });
+}
+function closeCraftMenu(){ craftMenu.style.display='none'; }
+function craftItem(name){
+  player.inventory.push(name); updateInventory();
+}
+
+// ==================== Campfire ====================
+let campfireLevel=1, maxCampfireLevel=6;
+let campfireRadius=10;
+const campfire=new THREE.Mesh(
+  new THREE.CylinderGeometry(2,2,0.5,16),
+  new THREE.MeshLambertMaterial({color:0x654321})
+);
+campfire.position.set(0,0.25,15); scene.add(campfire);
+const flame=new THREE.Mesh(
+  new THREE.ConeGeometry(2,4,16),
+  new THREE.MeshLambertMaterial({color:0xff4500})
+);
+flame.position.set(0,2,15); scene.add(flame);
+let fireOn=true;
+campfire.userData={interactable:true, type:'campfire'};
+document.addEventListener('click',()=>{
+  const dist = player.position.distanceTo(campfire.position);
+  if(dist<3){ fireOn=!fireOn; flame.visible=fireOn; }
+});
+function upgradeCampfire(){
+  if(campfireLevel<maxCampfireLevel){
+    campfireLevel++; campfire.scale.set(campfireLevel,campfireLevel,campfireLevel);
+    campfireRadius=campfireLevel*10;
+  }
+}
+
+// ==================== Trees & Animals ====================
+function addTree(x,z){
+  const trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.3,0.5,4,6), new THREE.MeshLambertMaterial({color:0x8B4513}));
+  trunk.position.set(x,2,z); scene.add(trunk);
+  const leaves=new THREE.Mesh(new THREE.ConeGeometry(2,3,8), new THREE.MeshLambertMaterial({color:0x006400}));
+  leaves.position.set(x,5.5,z); scene.add(leaves);
+}
+function addAnimal(x,z,color){
+  const a=new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshLambertMaterial({color:color}));
+  a.position.set(x,0.5,z); scene.add(a); animals.push(a);
+}
+const animals=[];
+for(let i=0;i<25;i++){ addTree((Math.random()-0.5)*50,(Math.random()-0.5)*50+15); }
+for(let i=0;i<10;i++){ addAnimal((Math.random()-0.5)*30,(Math.random()-0.5)*30+12, Math.random()>0.5?0xA0522D:0xFFFFFF); }
+
+// ==================== Enemies ====================
+class Enemy{
+  constructor(type,pos){
+    this.type=type;
+    this.mesh=new THREE.Mesh(new THREE.BoxGeometry(2,2,2),
+      new THREE.MeshLambertMaterial({color:type==='wolf'?0x808080:type==='alpha'?0x505050:0x8B0000}));
+    this.mesh.position.copy(pos); scene.add(this.mesh);
+    this.hp=type==='wolf'?50:type==='alpha'?100:200;
+    this.speed=type==='wolf'?0.05:type==='alpha'?0.03:0.02;
+  }
+  moveTowards(target){ const dir=new THREE.Vector3().subVectors(target,this.mesh.position).normalize();
+    this.mesh.position.add(dir.multiplyScalar(this.speed)); }
+  moveAwayFrom(target){ const dir=new THREE.Vector3().subVectors(this.mesh.position,target).normalize();
+    this.mesh.position.add(dir.multiplyScalar(this.speed)); }
+}
+const enemies=[new Enemy('wolf',new THREE.Vector3(10,0,20)),
+               new Enemy('alpha',new THREE.Vector3(20,0,25)),
+               new Enemy('bear',new THREE.Vector3(30,0,30))];
+const theDeer=new THREE.Mesh(new THREE.BoxGeometry(3,6,2), new THREE.MeshLambertMaterial({color:0x000000}));
+theDeer.position.set(-40,3,50); scene.add(theDeer); theDeer.userData={invincible:true,active:false};
+
+// ==================== HUD & Day/Night ====================
+const hpDisplay=document.getElementById('hp');
+const nightDisplay=document.getElementById('night');
+let night=1; const clock=new THREE.Clock();
+function updateLighting(){
+  let t=clock.getElapsedTime()%60; let intensity=Math.sin(t/60*Math.PI*2)*0.5+0.5;
+  sun.intensity=intensity+0.5; scene.background=new THREE.Color(0x87ceeb).lerp(new THREE.Color(0x000022), 1-intensity);
+  if(intensity<0.3) theDeer.userData.active=true; else theDeer.userData.active=false;
+}
+
+// ==================== Animation Loop ====================
+function animate(){
+  requestAnimationFrame(animate);
+
+  // Camera-relative movement
+  const forward=getForwardVector();
+  const right=getRightVector();
+  if(move.forward) camera.position.add(forward.clone().multiplyScalar(player.speed));
+  if(move.backward) camera.position.add(forward.clone().multiplyScalar(-player.speed));
+  if(move.left) camera.position.add(right.clone().multiplyScalar(-player.speed));
+  if(move.right) camera.position.add(right.clone().multiplyScalar(player.speed));
+  player.position.copy(camera.position);
+
+  // Update camera rotation
+  camera.rotation.x=pitch;
+  camera.rotation.y=yaw;
+
+  // Enemy behavior
+  enemies.forEach(e=>{
+    const dist=player.position.distanceTo(e.mesh.position);
+    if(dist>campfireRadius) e.moveTowards(player.position);
+    else e.moveAwayFrom(player.position);
+    if(dist<1) player.hp-=0.1;
+  });
+
+  // Deer behavior
+  if(theDeer.userData.active){
+    const dist=player.position.distanceTo(theDeer.position);
+    if(dist>campfireRadius){
+      const dir=new THREE.Vector3().subVectors(player.position,theDeer.position).normalize();
+      theDeer.position.add(dir.multiplyScalar(0.05));
+    }
+  }
+
+  // Update HUD & Lighting
+  hpDisplay.innerText=Math.max(0,Math.floor(player.hp));
+  nightDisplay.innerText=night;
+  updateLighting();
+
+  renderer.render(scene,camera);
+}
+animate();
+</script>
+</body>
+</html>
